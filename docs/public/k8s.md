@@ -187,6 +187,10 @@ With `exec`, each stream opens in the profile's main container, the one that run
 
 Set it with the executor API, for example `"transport": "exec"` in the executor `config`. The settings form has no control for the field, but it keeps the saved value when you edit and save the connection. **Test Kubernetes** in the settings form sends the saved value. With `exec`, it checks exec permissions and, when a profile is supplied, proves the data path by sending random bytes through an exec stream and comparing the echo. Without a profile, the streaming step reports that the live probe was not run.
 
+### Agent conversation state on the workspace volume
+
+With `managed_pvc` or `existing_claim`, Kandev keeps each Claude session's native conversation history on the workspace volume, so a Pod that Resume recreates can reload the conversation. After the prepare script, it links `~/.claude/projects` in the session HOME to `/workspace/.kandev/agent-state/<session hash>/.claude/projects` (mode 0700) and adds `/.kandev/` to the checkout's `.git/info/exclude`, which also keeps the legacy-layout delivery journal out of `git status` and turn changes. With the `split-v1` storage layout `/workspace` is the claim's workspace subdirectory, so the history still lives on the claim. HOME itself, `auth.env` and credential files such as `~/.claude/.credentials.json` stay on the `/run/kandev` volume and are never written to the PVC. An `emptyDir` workspace is unchanged. The history grows with each session until the task is archived, which deletes the PVC.
+
 ### Create and test a profile
 
 The create flow saves one executor plus its first profile. A profile sets:
