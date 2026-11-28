@@ -3725,14 +3725,25 @@ func (e *Executor) bindPromptTurnID(ctx context.Context, sessionID, executionID 
 	}
 }
 
-// Base commit capture retries only agentctl's details_unavailable outcome: the
-// basic status is complete but its detail enrichment has not settled, which a
-// fresh plugin clone reports right after launch. Delays 0.5 s, 1 s, 2 s.
+// Base commit capture retries the two outcomes agentctl reports while a fresh
+// workspace is still settling: details_unavailable (basic status complete,
+// enrichment not settled) and status_unavailable. The latter is agentctl's
+// only code for a capture whose repository evidence changed while it ran
+// (unavailableGitStatusResult); it also covers other tracker failures, which
+// the bound keeps cheap. Not-a-repository, timeout, cancel and transport
+// failures are not retried. Delays 0.5, 1, 2, 4 s (7.5 s) within the
+// caller's context.
 const (
-	baseCommitCaptureAttempts       = 4
+	baseCommitCaptureAttempts       = 5
 	baseCommitCaptureRetryDelay     = 500 * time.Millisecond
 	gitStatusDetailsUnavailableCode = "details_unavailable"
+	gitStatusUnavailableCode        = "status_unavailable"
 )
+
+func baseCommitStatusRetryable(status *client.GitStatusResult) bool {
+	return status != nil && !status.Success &&
+		(status.ErrorCode == gitStatusDetailsUnavailableCode || status.ErrorCode == gitStatusUnavailableCode)
+}
 
 func (e *Executor) readBaseCommitGitStatus(ctx context.Context, sessionID string) (*client.GitStatusResult, error) {
 	delay := baseCommitCaptureRetryDelay
@@ -3741,8 +3752,7 @@ func (e *Executor) readBaseCommitGitStatus(ctx context.Context, sessionID string
 	}
 	for attempt := 1; ; attempt++ {
 		status, err := getGitStatusWithDetails(ctx, e.agentManager, sessionID)
-		retryable := status != nil && !status.Success && status.ErrorCode == gitStatusDetailsUnavailableCode
-		if !retryable || attempt == baseCommitCaptureAttempts {
+		if !baseCommitStatusRetryable(status) || attempt == baseCommitCaptureAttempts {
 			return status, err
 		}
 		// A context cancelled during the read ends here too: Done is ready.
