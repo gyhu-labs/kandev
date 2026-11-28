@@ -78,6 +78,28 @@ func detailsNotReadyReply() gitStatusReply {
 	}
 }
 
+// statusUnavailableReply is what agentctl returns when the tracker read fails
+// without a complete basic status. A capture whose repository evidence
+// changes while it runs (errGitStatusEvidenceChanged, the class L race seen
+// live) has no code of its own: unavailableGitStatusResult reports
+// status_unavailable (api/git.go).
+func statusUnavailableReply() gitStatusReply {
+	return gitStatusReply{
+		status: &client.GitStatusResult{
+			Success: false, StatusState: "unavailable", DetailState: "unavailable",
+			ErrorCode: "status_unavailable", Error: "Git status is unavailable.",
+		},
+		err: errors.New("git status details unavailable: status_unavailable"),
+	}
+}
+
+func codedUnavailableReply(code string) gitStatusReply {
+	return gitStatusReply{
+		status: &client.GitStatusResult{Success: false, StatusState: "unavailable", DetailState: "unavailable", ErrorCode: code},
+		err:    errors.New("git status details unavailable: " + code),
+	}
+}
+
 func readyStatusReply(base string) gitStatusReply {
 	return gitStatusReply{status: &client.GitStatusResult{
 		Success: true, StatusState: "ready", FilesComplete: true, DetailState: "ready",
@@ -114,23 +136,46 @@ func TestCaptureBaseCommitRetriesUntilDetailsAreReady(t *testing.T) {
 	}
 }
 
-// The retry is bounded: details that never settle leave no baseline after
-// baseCommitCaptureAttempts reads.
-func TestCaptureBaseCommitStopsRetryingAfterBoundedAttempts(t *testing.T) {
-	executor, manager, repo := newBaseCaptureFixture(t, detailsNotReadyReply())
+// Class L on gyhu.2: the first read failed because the repository evidence
+// changed during the capture (status_unavailable); a later read is ready.
+func TestCaptureBaseCommitRetriesAfterChangingEvidence(t *testing.T) {
+	executor, manager, repo := newBaseCaptureFixture(t, statusUnavailableReply(), detailsNotReadyReply(), readyStatusReply("merge-base"))
 	executor.baseCommitRetryDelay = fastBaseCommitRetryDelay
 
 	executor.captureBaseCommit(context.Background(), "session-123")
 
-	if got := manager.callCount(); got != 4 {
-		t.Fatalf("detailed status calls = %d, want 4 bounded attempts", got)
+	if got := manager.callCount(); got != 3 {
+		t.Fatalf("detailed status calls = %d, want 3 (retries after status_unavailable and details_unavailable)", got)
 	}
-	if got := repo.sessions["session-123"].BaseCommitSHA; got != "" {
-		t.Fatalf("saved base commit = %q, want no baseline from unavailable enrichment", got)
+	if got := repo.sessions["session-123"].BaseCommitSHA; got != "merge-base" {
+		t.Fatalf("saved base commit = %q, want the merge-base from the settled status", got)
 	}
 }
 
-// Each wait doubles the previous one: d, 2d, 4d between the four reads.
+// The retry is bounded: a status that never settles leaves no baseline after
+// five reads, for either retryable outcome.
+func TestCaptureBaseCommitStopsRetryingAfterBoundedAttempts(t *testing.T) {
+	for name, reply := range map[string]gitStatusReply{
+		"details unavailable": detailsNotReadyReply(),
+		"status unavailable":  statusUnavailableReply(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			executor, manager, repo := newBaseCaptureFixture(t, reply)
+			executor.baseCommitRetryDelay = fastBaseCommitRetryDelay
+
+			executor.captureBaseCommit(context.Background(), "session-123")
+
+			if got := manager.callCount(); got != 5 {
+				t.Fatalf("detailed status calls = %d, want 5 bounded attempts", got)
+			}
+			if got := repo.sessions["session-123"].BaseCommitSHA; got != "" {
+				t.Fatalf("saved base commit = %q, want no baseline from an unavailable status", got)
+			}
+		})
+	}
+}
+
+// Each wait doubles the previous one: d, 2d, 4d, 8d between the five reads.
 func TestCaptureBaseCommitBackoffDoublesBetweenReads(t *testing.T) {
 	const first = 20 * time.Millisecond
 	executor, manager, _ := newBaseCaptureFixture(t, detailsNotReadyReply())
@@ -139,10 +184,10 @@ func TestCaptureBaseCommitBackoffDoublesBetweenReads(t *testing.T) {
 	executor.captureBaseCommit(context.Background(), "session-123")
 
 	gaps := manager.gaps()
-	if len(gaps) != baseCommitCaptureAttempts-1 {
-		t.Fatalf("reads = %d, want %d", len(gaps)+1, baseCommitCaptureAttempts)
+	if len(gaps) != 4 {
+		t.Fatalf("reads = %d, want 5", len(gaps)+1)
 	}
-	for i, want := range []time.Duration{first, 2 * first, 4 * first} {
+	for i, want := range []time.Duration{first, 2 * first, 4 * first, 8 * first} {
 		if gaps[i] < want {
 			t.Fatalf("backoff %d = %s, want at least %s (schedule %v)", i+1, gaps[i], want, gaps)
 		}
@@ -157,6 +202,14 @@ func TestCaptureBaseCommitDoesNotRetryOtherOutcomes(t *testing.T) {
 		"transport error":        {err: errors.New("failed to execute request: connection refused")},
 		"repository unavailable": {status: &client.GitStatusResult{Success: false, StatusState: "unavailable", DetailState: "unavailable", ErrorCode: "repository_unavailable"}, err: errors.New("git status details unavailable: repository_unavailable")},
 		"torn down":              {},
+		"status timeout":         codedUnavailableReply("status_timeout"),
+		"status canceled":        codedUnavailableReply("status_canceled"),
+		"snapshot unavailable":   codedUnavailableReply("snapshot_unavailable"),
+		// Only failed reads are retried, whatever code a successful one carries.
+		"success with a code": {status: &client.GitStatusResult{
+			Success: true, StatusState: "ready", FilesComplete: true, DetailState: "ready",
+			BaseCommit: "merge-base", ErrorCode: "status_unavailable",
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			executor, manager, _ := newBaseCaptureFixture(t, reply, readyStatusReply("late-base"))
