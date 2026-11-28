@@ -3745,7 +3745,9 @@ func baseCommitStatusRetryable(status *client.GitStatusResult) bool {
 		(status.ErrorCode == gitStatusDetailsUnavailableCode || status.ErrorCode == gitStatusUnavailableCode)
 }
 
-func (e *Executor) readBaseCommitGitStatus(ctx context.Context, sessionID string) (*client.GitStatusResult, error) {
+// readBaseCommitGitStatus also returns how many reads it made, for the
+// capture's outcome log lines.
+func (e *Executor) readBaseCommitGitStatus(ctx context.Context, sessionID string) (*client.GitStatusResult, int, error) {
 	delay := baseCommitCaptureRetryDelay
 	if e.baseCommitRetryDelay > 0 {
 		delay = e.baseCommitRetryDelay
@@ -3753,14 +3755,14 @@ func (e *Executor) readBaseCommitGitStatus(ctx context.Context, sessionID string
 	for attempt := 1; ; attempt++ {
 		status, err := getGitStatusWithDetails(ctx, e.agentManager, sessionID)
 		if !baseCommitStatusRetryable(status) || attempt == baseCommitCaptureAttempts {
-			return status, err
+			return status, attempt, err
 		}
 		// A context cancelled during the read ends here too: Done is ready.
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return status, err
+			return status, attempt, err
 		case <-timer.C:
 		}
 		delay *= 2
@@ -3781,10 +3783,11 @@ func (e *Executor) captureBaseCommit(ctx context.Context, sessionID string) {
 		return
 	}
 
-	status, err := e.readBaseCommitGitStatus(ctx, sessionID)
+	status, attempts, err := e.readBaseCommitGitStatus(ctx, sessionID)
 	if err != nil {
 		e.logger.Warn("failed to get git status for base commit capture",
 			zap.String("session_id", sessionID),
+			zap.Int("attempts", attempts),
 			zap.Error(err))
 		return
 	}
@@ -3831,7 +3834,8 @@ func (e *Executor) captureBaseCommit(ctx context.Context, sessionID string) {
 	e.logger.Info("captured base commit for session",
 		zap.String("session_id", sessionID),
 		zap.String("base_commit", baseCommit),
-		zap.String("head_commit", status.HeadCommit))
+		zap.String("head_commit", status.HeadCommit),
+		zap.Int("attempts", attempts))
 }
 
 // injectHandoverIfNeeded prepends session handover context to the prompt when the task
