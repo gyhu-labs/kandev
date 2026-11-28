@@ -205,6 +205,11 @@ func TestCaptureBaseCommitDoesNotRetryOtherOutcomes(t *testing.T) {
 		"status timeout":         codedUnavailableReply("status_timeout"),
 		"status canceled":        codedUnavailableReply("status_canceled"),
 		"snapshot unavailable":   codedUnavailableReply("snapshot_unavailable"),
+		// Only failed reads are retried, whatever code a successful one carries.
+		"success with a code": {status: &client.GitStatusResult{
+			Success: true, StatusState: "ready", FilesComplete: true, DetailState: "ready",
+			BaseCommit: "merge-base", ErrorCode: "status_unavailable",
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			executor, manager, _ := newBaseCaptureFixture(t, reply, readyStatusReply("late-base"))
