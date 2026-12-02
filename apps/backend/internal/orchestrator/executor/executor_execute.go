@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/kandev/kandev/internal/agent/planinjection"
+	"github.com/kandev/kandev/internal/agent/runtime/agentctl"
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	"github.com/kandev/kandev/internal/agent/runtime/routingerr"
 	"github.com/kandev/kandev/internal/common/constants"
@@ -3724,6 +3725,50 @@ func (e *Executor) bindPromptTurnID(ctx context.Context, sessionID, executionID 
 	}
 }
 
+// Base commit capture retries the two outcomes agentctl reports while a fresh
+// workspace is still settling: details_unavailable (basic status complete,
+// enrichment not settled) and status_unavailable. The latter is agentctl's
+// only code for a capture whose repository evidence changed while it ran
+// (unavailableGitStatusResult); it also covers other tracker failures, which
+// the bound keeps cheap. Not-a-repository, timeout, cancel and transport
+// failures are not retried. Delays 0.5, 1, 2, 4 s (7.5 s) within the
+// caller's context.
+const (
+	baseCommitCaptureAttempts       = 5
+	baseCommitCaptureRetryDelay     = 500 * time.Millisecond
+	gitStatusDetailsUnavailableCode = "details_unavailable"
+	gitStatusUnavailableCode        = "status_unavailable"
+)
+
+func baseCommitStatusRetryable(status *client.GitStatusResult) bool {
+	return status != nil && !status.Success &&
+		(status.ErrorCode == gitStatusDetailsUnavailableCode || status.ErrorCode == gitStatusUnavailableCode)
+}
+
+// readBaseCommitGitStatus also returns how many reads it made, for the
+// capture's outcome log lines.
+func (e *Executor) readBaseCommitGitStatus(ctx context.Context, sessionID string) (*client.GitStatusResult, int, error) {
+	delay := baseCommitCaptureRetryDelay
+	if e.baseCommitRetryDelay > 0 {
+		delay = e.baseCommitRetryDelay
+	}
+	for attempt := 1; ; attempt++ {
+		status, err := getGitStatusWithDetails(ctx, e.agentManager, sessionID)
+		if !baseCommitStatusRetryable(status) || attempt == baseCommitCaptureAttempts {
+			return status, attempt, err
+		}
+		// A context cancelled during the read ends here too: Done is ready.
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return status, attempt, err
+		case <-timer.C:
+		}
+		delay *= 2
+	}
+}
+
 // captureBaseCommit retrieves the merge-base commit from agentctl and stores it
 // as the base commit for the session. This allows calculating cumulative diffs
 // that show all changes on the branch relative to the target branch (e.g., main).
@@ -3738,10 +3783,11 @@ func (e *Executor) captureBaseCommit(ctx context.Context, sessionID string) {
 		return
 	}
 
-	status, err := getGitStatusWithDetails(ctx, e.agentManager, sessionID)
+	status, attempts, err := e.readBaseCommitGitStatus(ctx, sessionID)
 	if err != nil {
 		e.logger.Warn("failed to get git status for base commit capture",
 			zap.String("session_id", sessionID),
+			zap.Int("attempts", attempts),
 			zap.Error(err))
 		return
 	}
@@ -3788,7 +3834,8 @@ func (e *Executor) captureBaseCommit(ctx context.Context, sessionID string) {
 	e.logger.Info("captured base commit for session",
 		zap.String("session_id", sessionID),
 		zap.String("base_commit", baseCommit),
-		zap.String("head_commit", status.HeadCommit))
+		zap.String("head_commit", status.HeadCommit),
+		zap.Int("attempts", attempts))
 }
 
 // injectHandoverIfNeeded prepends session handover context to the prompt when the task
