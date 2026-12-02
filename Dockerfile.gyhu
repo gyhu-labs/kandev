@@ -16,7 +16,7 @@
 # The build context must contain the Vite bundle in
 # apps/backend/internal/webapp/embedded/generated (the workflow builds it).
 
-ARG UPSTREAM_IMAGE=ghcr.io/kdlbs/kandev:0.104.0@sha256:825b098cd8efc3a1672d05c8da47738ba456c8907c7ae2b5b0b043a5d9edc2bc
+ARG UPSTREAM_IMAGE=ghcr.io/kdlbs/kandev:0.106.0@sha256:8f644b4378427c1848d0e552cb8d07e7ef669b3095f476c33f6693c0f6f9d788
 ARG GO_IMAGE=golang:1.26.8-bookworm@sha256:dc9ad6c05acc7a88e5b71bde60a5fe3bd4b9f0db209011711b464107438a8107
 
 FROM ${GO_IMAGE} AS build
@@ -47,5 +47,5 @@ COPY --from=build --chown=1000:999 --chmod=0755 /out/agentctl-linux-amd64 /app/a
 COPY --from=build --chown=1000:999 --chmod=0755 /out/agentctl-linux-arm64 /app/apps/backend/bin/agentctl-linux-arm64
 COPY --from=build --chown=0:0 --chmod=0755       /out/agentctl              /usr/local/bin/agentctl
 LABEL org.opencontainers.image.source="https://github.com/gyhu-labs/kandev" \
-      org.opencontainers.image.description="Kandev with the Kubernetes exec stream transport (gyhu-labs fork)" \
+      org.opencontainers.image.description="Kandev upstream release plus the gyhu-labs fork patches" \
       org.opencontainers.image.licenses="AGPL-3.0"
